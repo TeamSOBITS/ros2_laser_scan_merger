@@ -13,6 +13,7 @@
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
 #include <cmath>
+#include <limits>
 
 #include <string>
 #include <vector>
@@ -83,8 +84,9 @@ private:
         {
           used_count_ = (int)laser1_->ranges.size() - 1 - count;
         }
-        float temp_x = laser1_->ranges[used_count_] * std::cos(i);
-        float temp_y = laser1_->ranges[used_count_] * std::sin(i);
+        const float range_ = valid_range(*laser1_, laser1_->ranges[used_count_]);
+        float temp_x = range_ * std::cos(i);
+        float temp_y = range_ * std::sin(i);
         pt.x =
             temp_x * std::cos(laser1Alpha_ * M_PI / 180) - temp_y * std::sin(laser1Alpha_ * M_PI / 180) + laser1XOff_;
         pt.y =
@@ -159,8 +161,9 @@ private:
           used_count_ = (int)laser2_->ranges.size() - 1 - count;
         }
 
-        float temp_x = laser2_->ranges[used_count_] * std::cos(i);
-        float temp_y = laser2_->ranges[used_count_] * std::sin(i);
+        const float range_ = valid_range(*laser2_, laser2_->ranges[used_count_]);
+        float temp_x = range_ * std::cos(i);
+        float temp_y = range_ * std::sin(i);
         pt.x =
             temp_x * std::cos(laser2Alpha_ * M_PI / 180) - temp_y * std::sin(laser2Alpha_ * M_PI / 180) + laser2XOff_;
         pt.y =
@@ -226,6 +229,13 @@ private:
     }
     pc2_msg_->is_dense = false;
     point_cloud_pub_->publish(*pc2_msg_);
+  }
+
+  // Some drivers report "nothing hit" as 0 or -1, which would become a point next to the robot.
+  static float valid_range(const sensor_msgs::msg::LaserScan & scan, float range)
+  {
+    return range >= scan.range_min && range <= scan.range_max ?
+           range : std::numeric_limits<float>::quiet_NaN();
   }
 
   float GET_R(float x, float y)
