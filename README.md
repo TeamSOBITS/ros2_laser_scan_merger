@@ -36,6 +36,11 @@ Both of the launch file already integrated with the pointclound_to_laserscan pac
 rqt
 ```
 
+## Which scans are merged
+Each scan is used once, together with the scan of the other lidar that is closest in time (at most 0.6 scan periods apart); the
+stamp is the middle of the two. If one lidar stops, nothing is published: set its `show{x}` to `false` to go on with the other.
+Ranges outside `range_min` to `range_max` are ignored, some drivers send 0 or -1 for "nothing hit".
+
 ## Available Parameters
 
 All parameters are being set in the `params.yaml` file inside the `config` directory.

@@ -12,7 +12,9 @@
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include <string>
 #include <vector>
@@ -43,21 +45,56 @@ public:
 private:
   void scan_callback1(const sensor_msgs::msg::LaserScan::SharedPtr _msg)
   {
+    // Grows slowly: after a lost scan the interval is two periods, which would allow a wrong pair.
+    const double interval = std::abs(stamp(*_msg) - stamp(*laser1_));
+    if (interval > 0.0)
+    {
+      period_ = period_ > 0.0 ? std::min(interval, 1.5 * period_) : interval;
+    }
     laser1_ = _msg;
-    update_point_cloud_rgb();
+    new1_ = true;
+    publish_pair();
     // RCLCPP_INFO(this->get_logger(), "I heard: '%f' '%f'", _msg->ranges[0],
     //         _msg->ranges[100]);
   }
   void scan_callback2(const sensor_msgs::msg::LaserScan::SharedPtr _msg)
   {
     laser2_ = _msg;
+    new2_ = true;
+    publish_pair();
     // RCLCPP_INFO(this->get_logger(), "I heard: '%f' '%f'", _msg->ranges[0],
     //         _msg->ranges[100]);
   }
 
-  void update_point_cloud_rgb()
+  static double stamp(const sensor_msgs::msg::LaserScan & scan)
+  {
+    return rclcpp::Time(scan.header.stamp).seconds();
+  }
+
+  // Each scan is used once, with the one of the other lidar that is closest in time. An older one
+  // would show the room as it was a scan earlier, shifted while the robot moves.
+  void publish_pair()
   {
     refresh_params();
+    if (show1_ && show2_)
+    {
+      // More than half a period, or two lidars exactly out of step would never pair.
+      if (!new1_ || !new2_ || std::abs(stamp(*laser1_) - stamp(*laser2_)) > 0.6 * period_)
+      {
+        return;
+      }
+    }
+    else if (!(show1_ && new1_) && !(show2_ && new2_))
+    {
+      return;
+    }
+    new1_ = false;
+    new2_ = false;
+    update_point_cloud_rgb();
+  }
+
+  void update_point_cloud_rgb()
+  {
     pcl::PointCloud<pcl::PointXYZRGB> cloud_;
     std::vector<std::array<float, 2>> scan_data;
     int count = 0;
@@ -83,8 +120,9 @@ private:
         {
           used_count_ = (int)laser1_->ranges.size() - 1 - count;
         }
-        float temp_x = laser1_->ranges[used_count_] * std::cos(i);
-        float temp_y = laser1_->ranges[used_count_] * std::sin(i);
+        const float range_ = valid_range(*laser1_, laser1_->ranges[used_count_]);
+        float temp_x = range_ * std::cos(i);
+        float temp_y = range_ * std::sin(i);
         pt.x =
             temp_x * std::cos(laser1Alpha_ * M_PI / 180) - temp_y * std::sin(laser1Alpha_ * M_PI / 180) + laser1XOff_;
         pt.y =
@@ -159,8 +197,9 @@ private:
           used_count_ = (int)laser2_->ranges.size() - 1 - count;
         }
 
-        float temp_x = laser2_->ranges[used_count_] * std::cos(i);
-        float temp_y = laser2_->ranges[used_count_] * std::sin(i);
+        const float range_ = valid_range(*laser2_, laser2_->ranges[used_count_]);
+        float temp_x = range_ * std::cos(i);
+        float temp_y = range_ * std::sin(i);
         pt.x =
             temp_x * std::cos(laser2Alpha_ * M_PI / 180) - temp_y * std::sin(laser2Alpha_ * M_PI / 180) + laser2XOff_;
         pt.y =
@@ -224,8 +263,20 @@ private:
     {
       pc2_msg_->header.stamp = laser2_->header.stamp;  
     }
+    if (show1_ && show2_)
+    {
+      const rclcpp::Time first(laser1_->header.stamp), second(laser2_->header.stamp);
+      pc2_msg_->header.stamp = first + (second - first) * 0.5;
+    }
     pc2_msg_->is_dense = false;
     point_cloud_pub_->publish(*pc2_msg_);
+  }
+
+  // Some drivers report "nothing hit" as 0 or -1, which would become a point next to the robot.
+  static float valid_range(const sensor_msgs::msg::LaserScan & scan, float range)
+  {
+    return range >= scan.range_min && range <= scan.range_max ?
+           range : std::numeric_limits<float>::quiet_NaN();
   }
 
   float GET_R(float x, float y)
@@ -350,6 +401,8 @@ private:
 
   sensor_msgs::msg::LaserScan::SharedPtr laser1_;
   sensor_msgs::msg::LaserScan::SharedPtr laser2_;
+  bool new1_ = false, new2_ = false;  // not published yet
+  double period_ = 0.0;  // [s] between two scans of the first lidar
 };
 
 int main(int argc, char* argv[])
