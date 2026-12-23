@@ -12,6 +12,7 @@
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -44,21 +45,56 @@ public:
 private:
   void scan_callback1(const sensor_msgs::msg::LaserScan::SharedPtr _msg)
   {
+    // Grows slowly: after a lost scan the interval is two periods, which would allow a wrong pair.
+    const double interval = std::abs(stamp(*_msg) - stamp(*laser1_));
+    if (interval > 0.0)
+    {
+      period_ = period_ > 0.0 ? std::min(interval, 1.5 * period_) : interval;
+    }
     laser1_ = _msg;
-    update_point_cloud_rgb();
+    new1_ = true;
+    publish_pair();
     // RCLCPP_INFO(this->get_logger(), "I heard: '%f' '%f'", _msg->ranges[0],
     //         _msg->ranges[100]);
   }
   void scan_callback2(const sensor_msgs::msg::LaserScan::SharedPtr _msg)
   {
     laser2_ = _msg;
+    new2_ = true;
+    publish_pair();
     // RCLCPP_INFO(this->get_logger(), "I heard: '%f' '%f'", _msg->ranges[0],
     //         _msg->ranges[100]);
   }
 
-  void update_point_cloud_rgb()
+  static double stamp(const sensor_msgs::msg::LaserScan & scan)
+  {
+    return rclcpp::Time(scan.header.stamp).seconds();
+  }
+
+  // Each scan is used once, with the one of the other lidar that is closest in time. An older one
+  // would show the room as it was a scan earlier, shifted while the robot moves.
+  void publish_pair()
   {
     refresh_params();
+    if (show1_ && show2_)
+    {
+      // More than half a period, or two lidars exactly out of step would never pair.
+      if (!new1_ || !new2_ || std::abs(stamp(*laser1_) - stamp(*laser2_)) > 0.6 * period_)
+      {
+        return;
+      }
+    }
+    else if (!(show1_ && new1_) && !(show2_ && new2_))
+    {
+      return;
+    }
+    new1_ = false;
+    new2_ = false;
+    update_point_cloud_rgb();
+  }
+
+  void update_point_cloud_rgb()
+  {
     pcl::PointCloud<pcl::PointXYZRGB> cloud_;
     std::vector<std::array<float, 2>> scan_data;
     int count = 0;
@@ -227,6 +263,11 @@ private:
     {
       pc2_msg_->header.stamp = laser2_->header.stamp;  
     }
+    if (show1_ && show2_)
+    {
+      const rclcpp::Time first(laser1_->header.stamp), second(laser2_->header.stamp);
+      pc2_msg_->header.stamp = first + (second - first) * 0.5;
+    }
     pc2_msg_->is_dense = false;
     point_cloud_pub_->publish(*pc2_msg_);
   }
@@ -360,6 +401,8 @@ private:
 
   sensor_msgs::msg::LaserScan::SharedPtr laser1_;
   sensor_msgs::msg::LaserScan::SharedPtr laser2_;
+  bool new1_ = false, new2_ = false;  // not published yet
+  double period_ = 0.0;  // [s] between two scans of the first lidar
 };
 
 int main(int argc, char* argv[])
